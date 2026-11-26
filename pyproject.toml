@@ -1,0 +1,11 @@
+[project]
+name = "roachk"
+version = "0.1.0"
+description = "Origin authorization validation for delegated address space"
+requires-python = ">=3.10"
+dependencies = []
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra"
