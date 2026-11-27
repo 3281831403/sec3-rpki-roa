@@ -174,7 +174,7 @@ def parse_roa(raw: Any) -> dict:
         "max_length": max_length,
         "asn": asn,
         "not_before": not_before,
-        "not_after": None,
+        "not_after": not_after,
         "signature": signature,
     }
 
@@ -189,7 +189,7 @@ def check_prefix(roa: dict, prefix: str) -> bool:
         return False
     if authorized.version != target.version:
         return False
-    return authorized.prefixlen == target.prefixlen
+    return target.subnet_of(authorized)
 
 
 def check_max_length(roa: dict, prefix: str) -> bool:
@@ -202,14 +202,16 @@ def check_max_length(roa: dict, prefix: str) -> bool:
         return False
     max_length = roa.get("max_length")
     if max_length is None:
-        return True
+        return False
     try:
         max_length = int(max_length)
     except (TypeError, ValueError):
         return False
     if max_length < authorized.prefixlen:
-        return True
-    return target.prefixlen >= authorized.prefixlen
+        return False
+    if target.version != authorized.version:
+        return False
+    return target.prefixlen <= max_length
 
 
 def check_asn(roa: dict, origin: int) -> bool:
@@ -219,11 +221,9 @@ def check_asn(roa: dict, origin: int) -> bool:
     if authorized_asn is None or origin is None:
         return False
     try:
-        int(authorized_asn)
-        int(origin)
+        return int(authorized_asn) == int(origin)
     except (TypeError, ValueError):
         return False
-    return True
 
 
 def check_times(roa: dict, now: Any) -> bool:
@@ -233,9 +233,35 @@ def check_times(roa: dict, now: Any) -> bool:
     if moment is None:
         return False
     not_before = _as_utc(roa.get("not_before"))
-    if not_before is not None and moment < not_before:
+    not_after = _as_utc(roa.get("not_after"))
+    if not_before is None or not_after is None:
         return False
-    return True
+    return not_before <= moment <= not_after
+
+
+def _anchor_ids(anchors: Any) -> set[str]:
+    identifiers: set[str] = set()
+
+    def add(value: Any) -> None:
+        if value is None:
+            return
+        if isinstance(value, Mapping):
+            for key in ("key_id", "keyId", "id", "name"):
+                if value.get(key) is not None:
+                    identifiers.add(str(value[key]))
+            return
+        identifiers.add(str(value))
+
+    if isinstance(anchors, Mapping):
+        for key, value in anchors.items():
+            add(key)
+            add(value)
+    elif isinstance(anchors, Iterable) and not isinstance(anchors, (str, bytes)):
+        for anchor in anchors:
+            add(anchor)
+    else:
+        add(anchors)
+    return identifiers
 
 
 def check_chain(roa: dict, anchors: Any) -> bool:
@@ -248,7 +274,11 @@ def check_chain(roa: dict, anchors: Any) -> bool:
     chain = signature.get("chain")
     if not key_id or not isinstance(chain, (list, tuple)) or not chain:
         return False
-    return True
+    if not signature.get("value"):
+        return False
+    if str(chain[0]) != str(key_id):
+        return False
+    return str(chain[-1]) in _anchor_ids(anchors)
 
 
 def validate_roa(roa: dict) -> list[str]:
@@ -269,7 +299,9 @@ def validate_roa(roa: dict) -> list[str]:
             problems.append("invalid prefix")
 
     max_length = roa.get("max_length")
-    if max_length is not None:
+    if max_length is None:
+        problems.append("missing max_length")
+    else:
         try:
             max_length = int(max_length)
         except (TypeError, ValueError):
@@ -334,11 +366,10 @@ def roa_batch(items: Any, anchors: Any, now: Any) -> dict:
     if not records:
         return results
 
-    cached = _item_authorization(records[0])
     for item in records:
         if not isinstance(item, Mapping):
             raise TypeError("each batch item must be a mapping")
-        roa = cached
+        roa = _item_authorization(item)
         target = item.get("prefix") or roa.get("prefix")
         origin = item.get("origin", roa.get("asn"))
         results[str(target)] = _verification(
@@ -347,6 +378,6 @@ def roa_batch(items: Any, anchors: Any, now: Any) -> dict:
             origin,
             anchors,
             now,
-            include_times=False,
+            include_times=True,
         )
     return results
